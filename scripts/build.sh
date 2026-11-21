@@ -10,8 +10,8 @@ set -euo pipefail
 
 : "${KERNEL_REPO:=LineageOS/android_kernel_xiaomi_sdm845}"
 : "${KERNEL_REF:=lineage-22.2}"
-: "${KSU_REPO:=backslashxx/KernelSU}"
-: "${KSU_REF:=master}"
+: "${KSU_REPO:=SukiSU-Nova/SukiSU-Nova}"
+: "${KSU_REF:=v3.0.0}"
 : "${LOCALVERSION:=-perf-gaa8adfe9bf21}"
 : "${JOBS:=$(nproc)}"
 
@@ -115,8 +115,15 @@ run_cfg -d MODVERSIONS
 run_cfg -e KPROBES
 run_cfg -e KSU
 run_cfg -d KSU_DEBUG
-# --- 4.4+ 推荐的 sucompat 挂钩方式（ARM64 bl 指令改写，失败会退回 syscall table）
-run_cfg -e KSU_HACK_ARM64_BRANCH_LINK
+# --- sucompat hook: backslashxx uses ARM64 bl rewrite; SukiSU has no such symbol
+case "$KSU_REPO" in
+  *backslashxx*) run_cfg -e KSU_HACK_ARM64_BRANCH_LINK ;;
+esac
+# --- pin KSU_VERSION: CI cannot reach the gitea API, version falls back to 30000
+KSU_VMAKE=""
+case "$KSU_REPO" in
+  *SukiSU*) KSU_VMAKE="KSU_VERSION=${KSU_VERSION_PIN:-35000}" ;;
+esac
 # --- 去掉 debug info：少 ~2 GB 产物、省 20 分钟，不影响 ABI
 run_cfg -d DEBUG_INFO
 run_cfg -d DEBUG_INFO_DWARF4
@@ -146,6 +153,7 @@ if ! make -C "$KSRC" O="$OUT" ARCH=arm64 -j"$JOBS" \
   CROSS_COMPILE="$TC64/bin/aarch64-linux-android-" \
   CROSS_COMPILE_ARM32="$TC32/bin/arm-linux-androideabi-" \
   KBUILD_BUILD_USER=ark KBUILD_BUILD_HOST=polaris \
+  LOCALVERSION= $KSU_VMAKE \
   Image.gz-dtb > "$WORK/build.log" 2>&1; then
   echo "--- last 80 lines of $WORK/build.log ---"
   tail -80 "$WORK/build.log"
@@ -170,12 +178,15 @@ blob = d.decompress(raw)
 print('decompressed image: %d bytes (trailing dtb %d bytes)' % (len(blob), len(d.unused_data)))
 i = blob.find(b'Linux version ')
 if i < 0:
-    sys.exit('FAIL: no "Linux version" banner in decompressed kernel')
-banner = blob[i:i + 80].decode('latin1')
+    sys.exit('FAIL: no Linux version banner in decompressed kernel')
+banner = blob[i:i + 120].decode('latin1')
 print('UTS:', banner)
-if want.encode() not in blob[i:i + 80]:
-    sys.exit('FAIL: expected localversion %r, got %r' % (want, banner))
-print('OK: vermagic-compatible release string')
+f = banner.split()
+rel = f[2] if len(f) > 2 else ''
+expect = '4.9.337' + want
+if rel != expect:
+    sys.exit('FAIL: uname token %r != %r (double suffix or wrong base)' % (rel, expect))
+print('OK: uname ==', expect)
 PY
 
 # -----------------------------------------------------------------------------
@@ -188,7 +199,7 @@ if [ ! -d "$AK3/.git" ]; then
   git -C "$AK3" checkout -q FETCH_HEAD
 fi
 # polaris is A-only, boot = /dev/block/bootdevice/by-name/boot, header v1
-sed -i "s|^kernel.string=.*|kernel.string=ARK polaris $KREL + KernelSU ($LOCALVERSION)|" "$AK3/anykernel.sh"
+sed -i "s|^kernel.string=.*|kernel.string=ARK polaris $KREL ($KSU_REPO)|" "$AK3/anykernel.sh"
 sed -i 's|^do.devicecheck=.*|do.devicecheck=1|' "$AK3/anykernel.sh"
 sed -i 's|^device.name1=.*|device.name1=polaris|' "$AK3/anykernel.sh"
 sed -i 's|^device.name2=.*|device.name2=|' "$AK3/anykernel.sh"
@@ -229,6 +240,7 @@ cp "$OUT/.config" "$DIST/final.config"
   echo "ksu_ref       = $KSU_REF"
   echo "ksu_commit    = $SUCOMMIT"
   echo "localversion  = $LOCALVERSION"
+  echo "ksu_version   = ${KSU_VMAKE:-auto}"
   echo "built         = $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "image_bytes   = $(stat -c%s "$IMG")"
 } > "$DIST/build-info.txt"
