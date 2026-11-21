@@ -1,0 +1,105 @@
+name: build-polaris-ksu
+
+# 云编译 Xiaomi MIX 2S (polaris / sdm845) 的 4.9.337 内核，内置 KernelSU（SukiSU 同源驱动）
+# 产出：AnyKernel3 可刷 zip（recovery 刷入）/ Image.gz-dtb / boot-polaris-sukisu.img（fastboot）
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_repo:
+        description: '内核仓库 owner/repo'
+        default: 'LineageOS/android_kernel_xiaomi_sdm845'
+        required: true
+      kernel_ref:
+        description: '内核分支/标签/commit'
+        default: 'lineage-22.2'
+        required: true
+      ksu_repo:
+        description: 'root 驱动仓库（4.9 用 backslashxx/KernelSU；SukiSU 请填 SukiSU-Nova/SukiSU-Nova）'
+        default: 'backslashxx/KernelSU'
+        required: true
+      ksu_ref:
+        description: '驱动分支/标签/commit'
+        default: 'master'
+        required: true
+      localversion:
+        description: '内核 uname 后缀，默认与底包 boot.img 里的一致'
+        default: '-perf-gaa8adfe9bf21'
+        required: true
+      config_file:
+        description: '基础 .config 路径（polaris-stock.config=官方底包内核 / polaris-hayasaka.config=当前 OTA 内核）'
+        default: 'configs/polaris-stock.config'
+        required: true
+      jobs:
+        description: '并行编译数'
+        default: '4'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-polaris-ksu-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          df -h / | tail -1
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost || true
+          df -h / | tail -1
+
+      - name: Install deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            bc bison flex libssl-dev libelf-dev zip unzip cpio rsync python3 git make gcc g++ clang
+
+      - name: Cache toolchain (gcc-4.9 prebuilts)
+        uses: actions/cache@v4
+        with:
+          path: toolchain
+          key: gcc49-lineage-19.1-v1
+
+      - name: Build
+        env:
+          KERNEL_REPO: ${{ inputs.kernel_repo }}
+          KERNEL_REF: ${{ inputs.kernel_ref }}
+          KSU_REPO: ${{ inputs.ksu_repo }}
+          KSU_REF: ${{ inputs.ksu_ref }}
+          LOCALVERSION: ${{ inputs.localversion }}
+          CONFIG_FILE: ${{ inputs.config_file }}
+          CLANG_BIN: clang
+          JOBS: ${{ inputs.jobs }}
+        run: |
+          set -o pipefail
+          chmod +x scripts/build.sh
+          bash scripts/build.sh 2>&1 | tee build-full.log
+
+      - name: Upload kernel artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ARK-polaris-ksu-${{ github.run_number }}
+          path: |
+            dist/*
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ github.run_number }}
+          path: |
+            build-full.log
+            work/build.log
+          if-no-files-found: ignore
+          retention-days: 14
