@@ -98,6 +98,31 @@ def walk_sources(ksu):
             if f.endswith((".c", ".h")):
                 yield os.path.join(root, f)
 
+ARK49_ALIAS = (
+    "#ifndef ARK49_ALIAS_INC" + NL +
+    "#define ARK49_ALIAS_INC" + NL +
+    "extern long strncpy_from_user(char *dst, const char __user *src, long count);" + NL +
+    "static inline long ark49_strncpy_nofault(void *d, const void __user *s, size_t n)" + NL +
+    "{" + NL +
+    "	return strncpy_from_user((char *)d, (const char __user *)s, (long)n);" + NL +
+    "}" + NL +
+    "#define strncpy_from_user_nofault ark49_strncpy_nofault" + NL +
+    "#endif" + NL)
+
+def alias_nofault(ksu):
+    n = 0
+    for fp in walk_sources(ksu):
+        try:
+            t = open(fp, errors="ignore").read()
+        except OSError:
+            continue
+        if "ARK49_ALIAS_INC" in t or "strncpy_from_user_nofault" not in t:
+            continue
+        open(fp, "w").write(ARK49_ALIAS + t)
+        n += 1
+        print("  ark49: alias in " + fp, flush=True)
+    return n
+
 def patch_sources(ksu):
     n_nf = n_ut = 0
     for fp in walk_sources(ksu):
@@ -161,6 +186,7 @@ def main(ksrc, ksu):
             print("  ark49: MODULE_IMPORT_NS neutralised x%d" % k, flush=True)
 
     patch_uaccess(ksrc)
+    alias_nofault(ksu)
     patch_sources(ksu)
     stub_lsm(ksu)
 
