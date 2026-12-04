@@ -52,6 +52,7 @@ jobs:
 
       - name: Free disk space
         run: |
+          echo "cores=$(nproc) mem=$(free -g | awk '/Mem:/{print $2}')G"
           df -h / | tail -1
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost || true
           df -h / | tail -1
