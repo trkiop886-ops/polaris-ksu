@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""ARK 4.9 compat for SukiSU driver."""
+"""ARK 4.9 compat for SukiSU driver (self-healing at build time)."""
 import os, sys
 
 NL = chr(10)
+Q = chr(34)
 
 SHIMS = {
     "linux/compiler_types.h": "#include <linux/compiler.h>" + NL,
@@ -35,6 +36,21 @@ NOFAULT = ("#ifndef ARK49_NOFAULT_INC" + NL +
            "	return copy_from_user(dst, src, n) ? -(long)n : (long)n;" + NL +
            "}" + NL +
            "#endif" + NL)
+
+UNTAGGED = (NL + "#ifndef ARK49_UNTAGGED" + NL + "#define ARK49_UNTAGGED" + NL +
+            "#define untagged_addr(a) ((unsigned long)(a))" + NL + "#endif" + NL)
+
+LSM_STUB = ("#include <linux/lsm_hooks.h>" + NL +
+            "#include <linux/errno.h>" + NL +
+            "#include " + Q + "hook/lsm_hook.h" + Q + NL + NL +
+            "/* ARK49: 4.9 security_hook_list uses struct list_head, 5.x uses hlist." + NL +
+            " * LSM hooking feature is disabled here; selinux-hide becomes no-op. */" + NL +
+            "int ksu_lsm_hook(struct ksu_lsm_hook *hook) { return -EOPNOTSUPP; }" + NL +
+            "void ksu_lsm_unhook(struct ksu_lsm_hook *hook) { }" + NL +
+            "int ksu_register_lsm_hook(struct ksu_lsm_hook *hook) { return -EOPNOTSUPP; }" + NL +
+            "void ksu_unregister_lsm_hook(struct ksu_lsm_hook *hook) { }" + NL +
+            "void ksu_lsm_hook_init(void) { }" + NL +
+            "void ksu_lsm_hook_exit(void) { }" + NL)
 
 def find(root, suffix):
     for dirpath, _, files in os.walk(root):
@@ -68,30 +84,50 @@ def collect(ksu):
                     used.setdefault("linux/" + s[len("#include <linux/"):-1], set()).add(os.path.relpath(p, ksu))
     return used
 
-def inject_nofault(ksu):
-    n = 0
+def inject_after_last_include(path, block):
+    txt = open(path, errors="ignore").read()
+    i = txt.rfind("#include")
+    if i < 0:
+        return False
+    j = txt.find(NL, i)
+    if j < 0:
+        j = len(txt) - 1
+    open(path, "w").write(txt[:j + 1] + block + txt[j + 1:])
+    return True
+
+def walk_sources(ksu):
     for root, _, files in os.walk(ksu):
         for f in files:
-            if not f.endswith((".c", ".h")):
-                continue
-            fp = os.path.join(root, f)
-            try:
-                txt = open(fp, errors="ignore").read()
-            except OSError:
-                continue
-            if "ARK49_NOFAULT_INC" in txt:
-                continue
-            if "strncpy_from_user_nofault" not in txt and "copy_from_user_nofault" not in txt:
-                continue
-            i = txt.rfind("#include")
-            if i < 0:
-                continue
-            j = txt.find(NL, i)
-            if j < 0:
-                j = len(txt) - 1
-            open(fp, "w").write(txt[:j + 1] + NL + NOFAULT + txt[j + 1:])
-            n += 1
-    print("  ark49: nofault injected into %d sources" % n, flush=True)
+            if f.endswith((".c", ".h")):
+                yield os.path.join(root, f)
+
+def patch_sources(ksu):
+    n_nf = n_ut = 0
+    for fp in walk_sources(ksu):
+        try:
+            txt = open(fp, errors="ignore").read()
+        except OSError:
+            continue
+        if ("strncpy_from_user_nofault" in txt or "copy_from_user_nofault" in txt) and "ARK49_NOFAULT_INC" not in txt:
+            if inject_after_last_include(fp, NL + NOFAULT):
+                n_nf += 1
+        txt2 = open(fp, errors="ignore").read()
+        if "untagged_addr(" in txt2 and "ARK49_UNTAGGED" not in txt2:
+            if inject_after_last_include(fp, UNTAGGED):
+                n_ut += 1
+    print("  ark49: nofault x%d untagged x%d" % (n_nf, n_ut), flush=True)
+
+def stub_lsm(ksu):
+    fp = os.path.join(ksu, "hook", "lsm_hook.c")
+    if not os.path.exists(fp):
+        print("  ark49: lsm_hook.c not found", flush=True)
+        return
+    txt = open(fp, errors="ignore").read()
+    if "pprev" in txt or "hlist" in txt:
+        open(fp, "w").write(LSM_STUB)
+        print("  ark49: lsm_hook.c stubbed (5.x security_hook_list)", flush=True)
+    else:
+        print("  ark49: lsm_hook.c left as-is", flush=True)
 
 def main(ksrc, ksu):
     sh = find(ksu, "hook/syscall_hook.h")
@@ -104,16 +140,12 @@ def main(ksrc, ksu):
                    "#endif" + NL + NL)
             open(sh, "w").write(s.replace(anchor, add + anchor, 1))
             print("  ark49: syscall_fn_t typedef added", flush=True)
-    else:
-        print("  ark49: syscall_hook.h NOT FOUND", flush=True)
-
     ic = find(ksu, "core/init.c")
     if ic:
         out, k = [], 0
         for line in open(ic).read().splitlines(True):
             if line.strip().startswith("MODULE_IMPORT_NS"):
-                out.append(line[:len(line) - len(line.lstrip())] +
-                           "/* ARK49_MODINSTALL: 5.5+ only */" + NL)
+                out.append(line[:len(line) - len(line.lstrip())] + "/* ARK49_MODINSTALL: 5.5+ only */" + NL)
                 k += 1
             else:
                 out.append(line)
@@ -121,7 +153,8 @@ def main(ksrc, ksu):
             open(ic, "w").write("".join(out))
             print("  ark49: MODULE_IMPORT_NS neutralised x%d" % k, flush=True)
 
-    inject_nofault(ksu)
+    patch_sources(ksu)
+    stub_lsm(ksu)
 
     used = collect(ksu)
     idx = index_headers(ksrc)
