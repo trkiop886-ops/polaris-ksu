@@ -29,11 +29,8 @@ SHIMS = {
 }
 
 NOFAULT = (
-    "#include <linux/types.h>" + NL +
     "#ifndef ARK49_NOFAULT_INC" + NL +
     "#define ARK49_NOFAULT_INC" + NL +
-    "extern long strncpy_from_user(char *dst, const char __user *src, long count);" + NL +
-    "extern unsigned long copy_from_user(void *to, const void __user *from, unsigned long n);" + NL +
     "static inline long ark49_nofault_strncpy(void *d, const void __user *s, size_t n)" + NL +
     "{" + NL +
     "\treturn strncpy_from_user((char *)d, (const char __user *)s, (long)n);" + NL +
@@ -44,6 +41,15 @@ NOFAULT = (
     "}" + NL +
     "#define strncpy_from_user_nofault ark49_nofault_strncpy" + NL +
     "#define copy_from_user_nofault ark49_nofault_copy" + NL +
+    "#endif" + NL)
+
+P4D = (
+    "#ifndef ARK49_P4D" + NL +
+    "#define ARK49_P4D" + NL +
+    "typedef pgd_t p4d_t;" + NL +
+    "#define p4d_offset(pgd, addr) ((pgd_t *)(pgd))" + NL +
+    "#define p4d_none(x) pgd_none(*(x))" + NL +
+    "#define p4d_bad(x) pgd_bad(*(x))" + NL +
     "#endif" + NL)
 
 UNTAGGED = (NL + "#ifndef ARK49_UNTAGGED" + NL + "#define ARK49_UNTAGGED" + NL +
@@ -100,6 +106,12 @@ def sources(ksu):
 
 def prepend(path, block):
     t = open(path, errors="ignore").read()
+    i = t.rfind("#include")
+    if i >= 0:
+        j = t.find(chr(10), i)
+        if j > 0:
+            open(path, "w").write(t[:j+1] + block + t[j+1:])
+            return
     open(path, "w").write(block + t)
 
 def patch_sources(ksu):
@@ -148,6 +160,16 @@ def main(ksrc, ksu):
         if k:
             open(ic, "w").write("".join(out))
             print("  ark49: MODULE_IMPORT_NS neutralised x%d" % k, flush=True)
+
+    pm = find(ksu, "hook/arm64/patch_memory.c")
+    if pm:
+        t = open(pm, errors="ignore").read()
+        if "ARK49_P4D" not in t:
+            i = t.rfind("#include")
+            j = t.find(chr(10), i) if i >= 0 else -1
+            if j > 0:
+                open(pm, "w").write(t[:j+1] + P4D + t[j+1:])
+                print("  ark49: p4d compat added", flush=True)
 
     patch_sources(ksu)
     stub_lsm(ksu)
