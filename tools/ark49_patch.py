@@ -185,8 +185,8 @@ def main(ksrc, ksu):
             open(ic, "w").write("".join(out))
             print("  ark49: MODULE_IMPORT_NS neutralised x%d" % k, flush=True)
 
-    patch_uaccess(ksrc)
-    alias_nofault(ksu)
+    pass  # ARK49: uaccess patch disabled
+    pass  # ARK49: nofault handled by build.sh sed shim
     patch_sources(ksu)
     stub_lsm(ksu)
 
