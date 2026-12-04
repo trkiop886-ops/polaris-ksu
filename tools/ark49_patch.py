@@ -118,8 +118,8 @@ def patch_sources(ksu):
     print("  ark49: nofault x%d untagged x%d" % (n_nf, n_ut), flush=True)
 
 def stub_lsm(ksu):
-    fp = os.path.join(ksu, "hook", "lsm_hook.c")
-    if not os.path.exists(fp):
+    fp = find(ksu, "hook/lsm_hook.c")
+    if not fp or not os.path.exists(fp):
         print("  ark49: lsm_hook.c not found", flush=True)
         return
     txt = open(fp, errors="ignore").read()
