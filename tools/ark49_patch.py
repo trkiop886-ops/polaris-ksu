@@ -1,11 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""ARK 4.9 compat for SukiSU: source fixes + a small set of safe header shims.
-
-Only well-understood headers are shimmed; anything else that looks missing is
-reported but never replaced, because a bogus empty stub can break the whole
-kernel build (learned the hard way: include/linux/limits.h -> PATH_MAX).
-"""
+"""ARK 4.9 compat for SukiSU: source fixes + a small set of safe header shims."""
 import os, sys
 
 NL = chr(10)
@@ -19,7 +14,21 @@ SHIMS = {
                     "int hex_to_bin(char ch);" + NL +
                     "int hex2bin(u8 *dst, const char *src, size_t count);" + NL +
                     "#endif" + NL),
+    "linux/sched/signal.h": "#include <linux/sched.h>" + NL,
+    "linux/sched/task.h": "#include <linux/sched.h>" + NL,
+    "linux/sched/task_stack.h": "#include <linux/sched.h>" + NL,
+    "linux/sched/user.h": "#include <linux/sched.h>" + NL,
+    "linux/pgtable.h": "#include <asm/pgtable.h>" + NL,
+    "linux/unaligned.h": "#include <asm/unaligned.h>" + NL,
 }
+
+def find(root, suffix):
+    for dirpath, _, files in os.walk(root):
+        for f in files:
+            p = os.path.join(dirpath, f)
+            if p.endswith(suffix):
+                return p
+    return None
 
 def index_headers(ksrc):
     idx = set()
@@ -45,17 +54,9 @@ def collect(ksu):
                     used.setdefault("linux/" + s[len("#include <linux/"):-1], set()).add(os.path.relpath(p, ksu))
     return used
 
-def uapi_exists(ksrc, name):
-    # "linux/foo.h" may live in include/uapi/linux/foo.h
-    for rel in ("include/uapi", "arch/arm64/include/uapi", "include", "arch/arm64/include"):
-        if os.path.exists(os.path.join(ksrc, rel, name)):
-            return True
-    return False
-
 def main(ksrc, ksu):
-    # 1. source-level fixes
-    sh = os.path.join(ksu, "kernel", "hook", "syscall_hook.h")
-    if os.path.exists(sh):
+    sh = find(ksu, "hook/syscall_hook.h")
+    if sh:
         s = open(sh).read()
         anchor = "extern syscall_fn_t *ksu_syscall_table;"
         if "ARK49_SYSCALL_FN_T" not in s and anchor in s:
@@ -63,9 +64,14 @@ def main(ksrc, ksu):
                    "typedef long (*syscall_fn_t)(const struct pt_regs *); /* ARK49_SYSCALL_FN_T */" + NL +
                    "#endif" + NL + NL)
             open(sh, "w").write(s.replace(anchor, add + anchor, 1))
-            print("  ark49: syscall_fn_t typedef added", flush=True)
-    ic = os.path.join(ksu, "kernel", "core", "init.c")
-    if os.path.exists(ic):
+            print("  ark49: syscall_fn_t typedef added -> " + sh, flush=True)
+        elif anchor not in s:
+            print("  ark49: syscall_fn_t anchor missing in " + sh, flush=True)
+    else:
+        print("  ark49: syscall_hook.h NOT FOUND", flush=True)
+
+    ic = find(ksu, "core/init.c")
+    if ic:
         out, n = [], 0
         for line in open(ic).read().splitlines(True):
             if line.strip().startswith("MODULE_IMPORT_NS"):
@@ -76,14 +82,15 @@ def main(ksrc, ksu):
                 out.append(line)
         if n:
             open(ic, "w").write("".join(out))
-            print("  ark49: MODULE_IMPORT_NS neutralised x%d" % n, flush=True)
+            print("  ark49: MODULE_IMPORT_NS neutralised x%d -> %s" % (n, ic), flush=True)
+    else:
+        print("  ark49: core/init.c NOT FOUND", flush=True)
 
-    # 2. safe header shims only
-    used = collect(os.path.join(ksu, "kernel"))
+    used = collect(ksu)
     idx = index_headers(ksrc)
     made, unknown = [], []
     for name in sorted(used):
-        if name in idx or uapi_exists(ksrc, name):
+        if name in idx:
             continue
         if name in SHIMS:
             dst = os.path.join(ksrc, "include", name)
