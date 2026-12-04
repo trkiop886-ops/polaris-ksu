@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""ARK 4.9 compat for SukiSU."""
+"""ARK 4.9 compat for SukiSU driver."""
 import os, sys
 
 NL = chr(10)
@@ -22,21 +22,19 @@ SHIMS = {
     "linux/unaligned.h": "#include <asm/unaligned.h>" + NL,
 }
 
-NOFAULT = """
-#ifndef ARK49_NOFAULT
-#define ARK49_NOFAULT
-/* 4.9 backport of 5.x nofault accessors: non-atomic fallback is behaviourally
- * safe for the call sites we have (they run in process context). */
-static inline long strncpy_from_user_nofault(void *dst, const void __user *src, size_t n)
-{
-	return strncpy_from_user((char *)dst, (const char __user *)src, (long)n);
-}
-static inline long copy_from_user_nofault(void *dst, const void __user *src, size_t n)
-{
-	return copy_from_user(dst, src, n) ? -(long)n : (long)n;
-}
-#endif
-"""
+NOFAULT = ("#ifndef ARK49_NOFAULT_INC" + NL +
+           "#define ARK49_NOFAULT_INC" + NL +
+           "extern long strncpy_from_user(char *dst, const char __user *src, long count);" + NL +
+           "extern unsigned long copy_from_user(void *to, const void __user *from, unsigned long n);" + NL +
+           "static inline long strncpy_from_user_nofault(void *dst, const void __user *src, size_t n)" + NL +
+           "{" + NL +
+           "	return strncpy_from_user((char *)dst, (const char __user *)src, (long)n);" + NL +
+           "}" + NL +
+           "static inline long copy_from_user_nofault(void *dst, const void __user *src, size_t n)" + NL +
+           "{" + NL +
+           "	return copy_from_user(dst, src, n) ? -(long)n : (long)n;" + NL +
+           "}" + NL +
+           "#endif" + NL)
 
 def find(root, suffix):
     for dirpath, _, files in os.walk(root):
@@ -70,15 +68,30 @@ def collect(ksu):
                     used.setdefault("linux/" + s[len("#include <linux/"):-1], set()).add(os.path.relpath(p, ksu))
     return used
 
-def patch_uaccess(ksrc):
-    p = os.path.join(ksrc, "include", "linux", "uaccess.h")
-    if not os.path.exists(p):
-        print("  ark49: uaccess.h NOT FOUND", flush=True); return
-    s = open(p).read()
-    if "ARK49_NOFAULT" in s:
-        return
-    open(p, "a").write(NOFAULT)
-    print("  ark49: nofault accessors backported -> uaccess.h", flush=True)
+def inject_nofault(ksu):
+    n = 0
+    for root, _, files in os.walk(ksu):
+        for f in files:
+            if not f.endswith((".c", ".h")):
+                continue
+            fp = os.path.join(root, f)
+            try:
+                txt = open(fp, errors="ignore").read()
+            except OSError:
+                continue
+            if "ARK49_NOFAULT_INC" in txt:
+                continue
+            if "strncpy_from_user_nofault" not in txt and "copy_from_user_nofault" not in txt:
+                continue
+            i = txt.rfind("#include")
+            if i < 0:
+                continue
+            j = txt.find(NL, i)
+            if j < 0:
+                j = len(txt) - 1
+            open(fp, "w").write(txt[:j + 1] + NL + NOFAULT + txt[j + 1:])
+            n += 1
+    print("  ark49: nofault injected into %d sources" % n, flush=True)
 
 def main(ksrc, ksu):
     sh = find(ksu, "hook/syscall_hook.h")
@@ -96,19 +109,19 @@ def main(ksrc, ksu):
 
     ic = find(ksu, "core/init.c")
     if ic:
-        out, n = [], 0
+        out, k = [], 0
         for line in open(ic).read().splitlines(True):
             if line.strip().startswith("MODULE_IMPORT_NS"):
                 out.append(line[:len(line) - len(line.lstrip())] +
-                           "/* ARK49_MODINSTALL: MODULE_IMPORT_NS is 5.5+ only */" + NL)
-                n += 1
+                           "/* ARK49_MODINSTALL: 5.5+ only */" + NL)
+                k += 1
             else:
                 out.append(line)
-        if n:
+        if k:
             open(ic, "w").write("".join(out))
-            print("  ark49: MODULE_IMPORT_NS neutralised x%d" % n, flush=True)
+            print("  ark49: MODULE_IMPORT_NS neutralised x%d" % k, flush=True)
 
-    patch_uaccess(ksrc)
+    inject_nofault(ksu)
 
     used = collect(ksu)
     idx = index_headers(ksrc)
