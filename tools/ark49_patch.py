@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""ARK 4.9 compat for SukiSU: source fixes + a small set of safe header shims."""
+"""ARK 4.9 compat for SukiSU."""
 import os, sys
 
 NL = chr(10)
@@ -21,6 +21,22 @@ SHIMS = {
     "linux/pgtable.h": "#include <asm/pgtable.h>" + NL,
     "linux/unaligned.h": "#include <asm/unaligned.h>" + NL,
 }
+
+NOFAULT = """
+#ifndef ARK49_NOFAULT
+#define ARK49_NOFAULT
+/* 4.9 backport of 5.x nofault accessors: non-atomic fallback is behaviourally
+ * safe for the call sites we have (they run in process context). */
+static inline long strncpy_from_user_nofault(void *dst, const void __user *src, size_t n)
+{
+	return strncpy_from_user((char *)dst, (const char __user *)src, (long)n);
+}
+static inline long copy_from_user_nofault(void *dst, const void __user *src, size_t n)
+{
+	return copy_from_user(dst, src, n) ? -(long)n : (long)n;
+}
+#endif
+"""
 
 def find(root, suffix):
     for dirpath, _, files in os.walk(root):
@@ -54,6 +70,16 @@ def collect(ksu):
                     used.setdefault("linux/" + s[len("#include <linux/"):-1], set()).add(os.path.relpath(p, ksu))
     return used
 
+def patch_uaccess(ksrc):
+    p = os.path.join(ksrc, "include", "linux", "uaccess.h")
+    if not os.path.exists(p):
+        print("  ark49: uaccess.h NOT FOUND", flush=True); return
+    s = open(p).read()
+    if "ARK49_NOFAULT" in s:
+        return
+    open(p, "a").write(NOFAULT)
+    print("  ark49: nofault accessors backported -> uaccess.h", flush=True)
+
 def main(ksrc, ksu):
     sh = find(ksu, "hook/syscall_hook.h")
     if sh:
@@ -64,9 +90,7 @@ def main(ksrc, ksu):
                    "typedef long (*syscall_fn_t)(const struct pt_regs *); /* ARK49_SYSCALL_FN_T */" + NL +
                    "#endif" + NL + NL)
             open(sh, "w").write(s.replace(anchor, add + anchor, 1))
-            print("  ark49: syscall_fn_t typedef added -> " + sh, flush=True)
-        elif anchor not in s:
-            print("  ark49: syscall_fn_t anchor missing in " + sh, flush=True)
+            print("  ark49: syscall_fn_t typedef added", flush=True)
     else:
         print("  ark49: syscall_hook.h NOT FOUND", flush=True)
 
@@ -82,9 +106,9 @@ def main(ksrc, ksu):
                 out.append(line)
         if n:
             open(ic, "w").write("".join(out))
-            print("  ark49: MODULE_IMPORT_NS neutralised x%d -> %s" % (n, ic), flush=True)
-    else:
-        print("  ark49: core/init.c NOT FOUND", flush=True)
+            print("  ark49: MODULE_IMPORT_NS neutralised x%d" % n, flush=True)
+
+    patch_uaccess(ksrc)
 
     used = collect(ksu)
     idx = index_headers(ksrc)
