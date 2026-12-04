@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""ARK 4.9 compat: patch SukiSU driver sources + provision missing headers.
+"""ARK 4.9 compat for SukiSU: source fixes + a small set of safe header shims.
 
-Runs inside the CI right after the KSU driver is linked into drivers/kernelsu.
-Everything is derived from the *checked out* kernel tree, so it never guesses.
+Only well-understood headers are shimmed; anything else that looks missing is
+reported but never replaced, because a bogus empty stub can break the whole
+kernel build (learned the hard way: include/linux/limits.h -> PATH_MAX).
 """
 import os, sys
 
 NL = chr(10)
 
-MAP = {
+SHIMS = {
     "linux/compiler_types.h": "#include <linux/compiler.h>" + NL,
     "linux/minmax.h": "#include <linux/kernel.h>" + NL,
     "linux/version.h": "#include <generated/uapi/linux/version.h>" + NL,
@@ -17,106 +18,82 @@ MAP = {
                     "#include <linux/types.h>" + NL +
                     "int hex_to_bin(char ch);" + NL +
                     "int hex2bin(u8 *dst, const char *src, size_t count);" + NL +
-                    "char *bin2hex(char *dst, const void *src, size_t count);" + NL +
                     "#endif" + NL),
-    "linux/unaligned.h": "#include <asm-generic/unaligned.h>" + NL,
-    "linux/set_memory.h": "#include <asm/set_memory.h>" + NL,
 }
 
-def collect_headers(ksrc):
-    roots = ["include", "arch/arm64/include", "include/generated", "include/generated/uapi"]
-    if os.path.isdir(os.path.join(ksrc, "arch/arm64/include/generated")):
-        roots.append("arch/arm64/include/generated")
-    have = set()
-    for rel_base in roots:
-        base = os.path.join(ksrc, rel_base)
+def index_headers(ksrc):
+    idx = set()
+    for rel in ("include", "arch/arm64/include", "include/generated", "arch/arm64/include/generated"):
+        base = os.path.join(ksrc, rel)
         if not os.path.isdir(base):
             continue
         for root, _, files in os.walk(base):
             for f in files:
-                rel = os.path.relpath(os.path.join(root, f), base)
-                have.add(rel.replace(os.sep, "/"))
-    return have
+                idx.add(os.path.relpath(os.path.join(root, f), base).replace(os.sep, "/"))
+    return idx
 
-def ksu_includes(ksu):
+def collect(ksu):
     used = {}
     for root, _, files in os.walk(ksu):
         for f in files:
             if not f.endswith((".c", ".h")):
                 continue
             p = os.path.join(root, f)
-            try:
-                lines = open(p, errors="ignore").read().splitlines()
-            except OSError:
-                continue
-            for line in lines:
+            for line in open(p, errors="ignore"):
                 s = line.strip()
                 if s.startswith("#include <linux/") and s.endswith(">"):
-                    name = "linux/" + s[len("#include <linux/"):-1]
-                    used.setdefault(name, set()).add(os.path.relpath(p, ksu))
+                    used.setdefault("linux/" + s[len("#include <linux/"):-1], set()).add(os.path.relpath(p, ksu))
     return used
 
-def provision(ksrc, have, used):
-    made = []
-    for name in sorted(used):
-        if name in have:
-            continue
-        dst = os.path.join(ksrc, "include", name)
-        if os.path.exists(dst):
-            continue
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        body = MAP.get(name)
-        if body is None:
-            guard = "__ARK_STUB_" + name.upper().replace("/", "_").replace(".", "_").replace("-", "_")
-            body = "#ifndef %s%s#define %s%s#endif%s" % (guard, NL, guard, NL, NL)
-            print("  ark49: STUB %s (used by %s)" % (name, sorted(used[name])[:2]))
-        else:
-            print("  ark49: shim %s (used by %s)" % (name, sorted(used[name])[:2]))
-        open(dst, "w").write(body)
-        made.append(name)
-    return made
-
-def fix_syscall_fn_t(ksu):
-    p = os.path.join(ksu, "hook", "syscall_hook.h")
-    if not os.path.exists(p):
-        return
-    s = open(p).read()
-    if "ARK49_SYSCALL_FN_T" in s:
-        return
-    anchor = "extern syscall_fn_t *ksu_syscall_table;"
-    if anchor not in s:
-        print("  ark49: syscall_fn_t anchor missing")
-        return
-    add = ("#if defined(__aarch64__)" + NL +
-           "typedef long (*syscall_fn_t)(const struct pt_regs *); /* ARK49_SYSCALL_FN_T */" + NL +
-           "#endif" + NL + NL)
-    open(p, "w").write(s.replace(anchor, add + anchor, 1))
-    print("  ark49: syscall_fn_t typedef added")
-
-def fix_module_import_ns(ksu):
-    p = os.path.join(ksu, "core", "init.c")
-    if not os.path.exists(p):
-        return
-    out = []
-    n = 0
-    for line in open(p).read().splitlines(True):
-        if line.strip().startswith("MODULE_IMPORT_NS"):
-            indent = line[:len(line) - len(line.lstrip())]
-            out.append(indent + "/* ARK49_MODINSTALL: MODULE_IMPORT_NS is 5.5+ only */" + NL)
-            n += 1
-        else:
-            out.append(line)
-    if n:
-        open(p, "w").write("".join(out))
-        print("  ark49: MODULE_IMPORT_NS neutralised x%d" % n)
+def uapi_exists(ksrc, name):
+    # "linux/foo.h" may live in include/uapi/linux/foo.h
+    for rel in ("include/uapi", "arch/arm64/include/uapi", "include", "arch/arm64/include"):
+        if os.path.exists(os.path.join(ksrc, rel, name)):
+            return True
+    return False
 
 def main(ksrc, ksu):
-    fix_syscall_fn_t(ksu)
-    fix_module_import_ns(ksu)
-    have = collect_headers(ksrc)
-    used = ksu_includes(ksu)
-    made = provision(ksrc, have, used)
-    print("  ark49: headers known=%d used=%d shimmed=%d" % (len(have), len(used), len(made)))
+    # 1. source-level fixes
+    sh = os.path.join(ksu, "hook", "syscall_hook.h")
+    if os.path.exists(sh):
+        s = open(sh).read()
+        anchor = "extern syscall_fn_t *ksu_syscall_table;"
+        if "ARK49_SYSCALL_FN_T" not in s and anchor in s:
+            add = ("#if defined(__aarch64__)" + NL +
+                   "typedef long (*syscall_fn_t)(const struct pt_regs *); /* ARK49_SYSCALL_FN_T */" + NL +
+                   "#endif" + NL + NL)
+            open(sh, "w").write(s.replace(anchor, add + anchor, 1))
+            print("  ark49: syscall_fn_t typedef added", flush=True)
+    ic = os.path.join(ksu, "core", "init.c")
+    if os.path.exists(ic):
+        out, n = [], 0
+        for line in open(ic).read().splitlines(True):
+            if line.strip().startswith("MODULE_IMPORT_NS"):
+                out.append(line[:len(line) - len(line.lstrip())] +
+                           "/* ARK49_MODINSTALL: MODULE_IMPORT_NS is 5.5+ only */" + NL)
+                n += 1
+            else:
+                out.append(line)
+        if n:
+            open(ic, "w").write("".join(out))
+            print("  ark49: MODULE_IMPORT_NS neutralised x%d" % n, flush=True)
+
+    # 2. safe header shims only
+    used = collect(ksu)
+    idx = index_headers(ksrc)
+    made, unknown = [], []
+    for name in sorted(used):
+        if name in idx or uapi_exists(ksrc, name):
+            continue
+        if name in SHIMS:
+            dst = os.path.join(ksrc, "include", name)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            open(dst, "w").write(SHIMS[name])
+            made.append(name)
+            print("  ark49: shim %s" % name, flush=True)
+        else:
+            unknown.append(name)
+    print("  ark49: index=%d used=%d shimmed=%d unknown=%s" % (len(idx), len(used), len(made), unknown), flush=True)
 
 if __name__ == "__main__":
     main(sys.argv[1], sys.argv[2])
