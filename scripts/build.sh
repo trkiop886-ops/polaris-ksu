@@ -96,7 +96,7 @@ grep -q 'kernelsu' "$KSRC/drivers/Makefile" \
 grep -q 'drivers/kernelsu/Kconfig' "$KSRC/drivers/Kconfig" \
   || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' "$KSRC/drivers/Kconfig"
 tail -3 "$KSRC/drivers/Makefile" | sed 's/^/  mk: /'
-python3 "$ROOT/tools/ark49_patch.py" "$KSU" || true
+python3 "$ROOT/tools/ark49_patch.py" "$KSRC" "$KSU" || true
 
 # -----------------------------------------------------------------------------
 log "3/9 kernel config (stock config + ARK overrides)"
