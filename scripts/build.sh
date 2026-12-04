@@ -97,6 +97,20 @@ grep -q 'drivers/kernelsu/Kconfig' "$KSRC/drivers/Kconfig" \
   || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' "$KSRC/drivers/Kconfig"
 tail -3 "$KSRC/drivers/Makefile" | sed 's/^/  mk: /'
 python3 "$ROOT/tools/ark49_patch.py" "$KSRC" "$KSRC/drivers/kernelsu" || true
+F="$KSRC/drivers/kernelsu/feature/sucompat.c"
+if [ -f "$F" ]; then
+  if ! grep -q "ARK49-SED" "$F"; then
+    printf '#include <linux/types.h>
+#ifndef ARK49-SED
+#define ARK49-SED
+extern long strncpy_from_user(char *dst, const char __user *src, long count);
+#define strncpy_from_user_nofault(d,s,n) strncpy_from_user((char *)(d), (const char __user *)(s), (long)(n))
+#endif
+' | cat - "$F" > "$F.new" && mv "$F.new" "$F"
+  fi
+  echo "ARK49-SED lines:"; grep -n "ARK49-SED\|strncpy_from_user_nofault" "$F" | head -4
+  echo "ARK49-SED head:"; sed -n '1,8p' "$F"
+fi
 echo "ARK49-PROBE $(grep -c ARK49 $KSRC/drivers/kernelsu/feature/sucompat.c) $(realpath $KSRC/drivers/kernelsu/feature/sucompat.c)"; head -2 "$KSRC/drivers/kernelsu/feature/sucompat.c"; grep -n "strncpy_from_user_nofault" "$KSU/kernel/feature/sucompat.c" | head -3
 
 # -----------------------------------------------------------------------------
