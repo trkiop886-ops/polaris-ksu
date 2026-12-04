@@ -90,15 +90,13 @@ echo "ksu commit    : $SUCOMMIT"
 # hook it into drivers/ exactly like kernel/setup.sh does, but without
 # depending on the vendor git host that upstream setup.sh clones from.
 [ -d "$KSU/kernel" ] || die "$KSU_REPO has no kernel/ dir"
-ln -sfn ../../KernelSU/kernel "$KSRC/drivers/kernelsu"  # ARK49-LINK
+ln -sfn ../../KernelSU/kernel "$KSRC/drivers/kernelsu"
 grep -q 'kernelsu' "$KSRC/drivers/Makefile" \
   || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> "$KSRC/drivers/Makefile"
 grep -q 'drivers/kernelsu/Kconfig' "$KSRC/drivers/Kconfig" \
   || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' "$KSRC/drivers/Kconfig"
 tail -3 "$KSRC/drivers/Makefile" | sed 's/^/  mk: /'
 python3 "$ROOT/tools/ark49_patch.py" "$KSRC" "$KSU" || true
-
-echo "ARK49-PROBE $(grep -c ARK49 $KSRC/drivers/kernelsu/feature/sucompat.c) $(realpath $KSRC/drivers/kernelsu/feature/sucompat.c)"; head -2 "$KSRC/drivers/kernelsu/feature/sucompat.c"; grep -n "strncpy_from_user_nofault" "$KSU/kernel/feature/sucompat.c" | head -3
 
 # -----------------------------------------------------------------------------
 log "3/9 kernel config (stock config + ARK overrides)"
