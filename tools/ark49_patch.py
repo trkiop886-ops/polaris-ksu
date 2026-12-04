@@ -54,7 +54,7 @@ def uapi_exists(ksrc, name):
 
 def main(ksrc, ksu):
     # 1. source-level fixes
-    sh = os.path.join(ksu, "hook", "syscall_hook.h")
+    sh = os.path.join(ksu, "kernel", "hook", "syscall_hook.h")
     if os.path.exists(sh):
         s = open(sh).read()
         anchor = "extern syscall_fn_t *ksu_syscall_table;"
@@ -64,7 +64,7 @@ def main(ksrc, ksu):
                    "#endif" + NL + NL)
             open(sh, "w").write(s.replace(anchor, add + anchor, 1))
             print("  ark49: syscall_fn_t typedef added", flush=True)
-    ic = os.path.join(ksu, "core", "init.c")
+    ic = os.path.join(ksu, "kernel", "core", "init.c")
     if os.path.exists(ic):
         out, n = [], 0
         for line in open(ic).read().splitlines(True):
@@ -79,7 +79,7 @@ def main(ksrc, ksu):
             print("  ark49: MODULE_IMPORT_NS neutralised x%d" % n, flush=True)
 
     # 2. safe header shims only
-    used = collect(ksu)
+    used = collect(os.path.join(ksu, "kernel"))
     idx = index_headers(ksrc)
     made, unknown = [], []
     for name in sorted(used):
