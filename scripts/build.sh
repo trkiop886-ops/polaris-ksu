@@ -148,8 +148,8 @@ fi
 # -----------------------------------------------------------------------------
 log "3.5/9 preflight: compile KSU driver only (fast fail)"
 # -----------------------------------------------------------------------------
-if ! make -C "$KSRC" O="$OUT" ARCH=arm64 -j"$JOBS"   CC="$CLANG_BIN" CLANG_TRIPLE=aarch64-linux-gnu-   CROSS_COMPILE="$TC64/bin/aarch64-linux-android-"   CROSS_COMPILE_ARM32="$TC32/bin/arm-linux-androideabi-"   KBUILD_BUILD_USER=ark KBUILD_BUILD_HOST=polaris   LOCALVERSION= $KSU_VMAKE   drivers/kernelsu/ > "$WORK/ksu.log" 2>&1; then
-  tail -60 "$WORK/ksu.log"
+if ! make -C "$KSRC" O="$OUT" ARCH=arm64 -j"$JOBS"   CC="$CLANG_BIN" CLANG_TRIPLE=aarch64-linux-gnu-   CROSS_COMPILE="$TC64/bin/aarch64-linux-android-"   CROSS_COMPILE_ARM32="$TC32/bin/arm-linux-androideabi-"   KBUILD_BUILD_USER=ark KBUILD_BUILD_HOST=polaris   LOCALVERSION= $KSU_VMAKE   -k drivers/kernelsu/ > "$WORK/ksu.log" 2>&1; then
+  grep -n "error:" "$WORK/ksu.log" | head -40; echo "--- total errors: $(grep -c "error:" "$WORK/ksu.log") ---"; tail -20 "$WORK/ksu.log"
   die "KSU driver preflight failed"
 fi
 if ! grep -q "kernelsu" "$WORK/ksu.log"; then
