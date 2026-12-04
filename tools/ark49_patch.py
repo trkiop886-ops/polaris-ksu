@@ -129,6 +129,16 @@ def stub_lsm(ksu):
     else:
         print("  ark49: lsm_hook.c left as-is", flush=True)
 
+def patch_uaccess(ksrc):
+    p = os.path.join(ksrc, "include", "linux", "uaccess.h")
+    if not os.path.exists(p):
+        print("  ark49: uaccess.h missing", flush=True); return
+    txt = open(p, errors="ignore").read()
+    if "ARK49_NOFAULT_INC" in txt:
+        return
+    open(p, "a").write(NL + NOFAULT)
+    print("  ark49: nofault appended to include/linux/uaccess.h", flush=True)
+
 def main(ksrc, ksu):
     sh = find(ksu, "hook/syscall_hook.h")
     if sh:
@@ -153,6 +163,7 @@ def main(ksrc, ksu):
             open(ic, "w").write("".join(out))
             print("  ark49: MODULE_IMPORT_NS neutralised x%d" % k, flush=True)
 
+    patch_uaccess(ksrc)
     patch_sources(ksu)
     stub_lsm(ksu)
 
