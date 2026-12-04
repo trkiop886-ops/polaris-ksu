@@ -23,7 +23,7 @@ SHIMS = {
     "linux/unaligned.h": "#include <asm/unaligned.h>" + NL,
 }
 
-NOFAULT = ("#ifndef ARK49_NOFAULT_INC" + NL +
+NOFAULT = ("#include <linux/types.h>" + NL + "#ifndef ARK49_NOFAULT_INC" + NL +
            "#define ARK49_NOFAULT_INC" + NL +
            "extern long strncpy_from_user(char *dst, const char __user *src, long count);" + NL +
            "extern unsigned long copy_from_user(void *to, const void __user *from, unsigned long n);" + NL +
@@ -85,14 +85,11 @@ def collect(ksu):
     return used
 
 def inject_after_last_include(path, block):
+    """Prepend the compat block to the file. Prepending is location-proof:
+    the per-file 'last include' heuristic missed cases where a later include
+    sits after the call site."""
     txt = open(path, errors="ignore").read()
-    i = txt.rfind("#include")
-    if i < 0:
-        return False
-    j = txt.find(NL, i)
-    if j < 0:
-        j = len(txt) - 1
-    open(path, "w").write(txt[:j + 1] + block + txt[j + 1:])
+    open(path, "w").write(block + txt)
     return True
 
 def walk_sources(ksu):
