@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""ARK 4.9 compat for SukiSU driver (self-healing at build time)."""
+"""ARK 4.9 compat for SukiSU driver (clean version).
+
+Only ONE definition of the nofault helper is injected, and it is renamed, so a
+macro can never rewrite the function definition itself (that was the
+"function cannot return function type" loop).
+"""
 import os, sys
 
 NL = chr(10)
@@ -23,19 +28,23 @@ SHIMS = {
     "linux/unaligned.h": "#include <asm/unaligned.h>" + NL,
 }
 
-NOFAULT = ("#include <linux/types.h>" + NL + "#ifndef ARK49_NOFAULT_INC" + NL +
-           "#define ARK49_NOFAULT_INC" + NL +
-           "extern long strncpy_from_user(char *dst, const char __user *src, long count);" + NL +
-           "extern unsigned long copy_from_user(void *to, const void __user *from, unsigned long n);" + NL +
-           "static inline long strncpy_from_user_nofault(void *dst, const void __user *src, size_t n)" + NL +
-           "{" + NL +
-           "	return strncpy_from_user((char *)dst, (const char __user *)src, (long)n);" + NL +
-           "}" + NL +
-           "static inline long copy_from_user_nofault(void *dst, const void __user *src, size_t n)" + NL +
-           "{" + NL +
-           "	return copy_from_user(dst, src, n) ? -(long)n : (long)n;" + NL +
-           "}" + NL +
-           "#endif" + NL)
+NOFAULT = (
+    "#include <linux/types.h>" + NL +
+    "#ifndef ARK49_NOFAULT_INC" + NL +
+    "#define ARK49_NOFAULT_INC" + NL +
+    "extern long strncpy_from_user(char *dst, const char __user *src, long count);" + NL +
+    "extern unsigned long copy_from_user(void *to, const void __user *from, unsigned long n);" + NL +
+    "static inline long ark49_nofault_strncpy(void *d, const void __user *s, size_t n)" + NL +
+    "{" + NL +
+    "\treturn strncpy_from_user((char *)d, (const char __user *)s, (long)n);" + NL +
+    "}" + NL +
+    "static inline long ark49_nofault_copy(void *d, const void __user *s, size_t n)" + NL +
+    "{" + NL +
+    "\treturn copy_from_user(d, s, n) ? -(long)n : (long)n;" + NL +
+    "}" + NL +
+    "#define strncpy_from_user_nofault ark49_nofault_strncpy" + NL +
+    "#define copy_from_user_nofault ark49_nofault_copy" + NL +
+    "#endif" + NL)
 
 UNTAGGED = (NL + "#ifndef ARK49_UNTAGGED" + NL + "#define ARK49_UNTAGGED" + NL +
             "#define untagged_addr(a) ((unsigned long)(a))" + NL + "#endif" + NL)
@@ -43,8 +52,7 @@ UNTAGGED = (NL + "#ifndef ARK49_UNTAGGED" + NL + "#define ARK49_UNTAGGED" + NL +
 LSM_STUB = ("#include <linux/lsm_hooks.h>" + NL +
             "#include <linux/errno.h>" + NL +
             "#include " + Q + "hook/lsm_hook.h" + Q + NL + NL +
-            "/* ARK49: 4.9 security_hook_list uses struct list_head, 5.x uses hlist." + NL +
-            " * LSM hooking feature is disabled here; selinux-hide becomes no-op. */" + NL +
+            "/* ARK49: 4.9 security_hook_list is list_head based; feature disabled. */" + NL +
             "int ksu_lsm_hook(struct ksu_lsm_hook *hook) { return -EOPNOTSUPP; }" + NL +
             "void ksu_lsm_unhook(struct ksu_lsm_hook *hook) { }" + NL +
             "int ksu_register_lsm_hook(struct ksu_lsm_hook *hook) { return -EOPNOTSUPP; }" + NL +
@@ -84,82 +92,38 @@ def collect(ksu):
                     used.setdefault("linux/" + s[len("#include <linux/"):-1], set()).add(os.path.relpath(p, ksu))
     return used
 
-def inject_after_last_include(path, block):
-    """Prepend the compat block to the file. Prepending is location-proof:
-    the per-file 'last include' heuristic missed cases where a later include
-    sits after the call site."""
-    txt = open(path, errors="ignore").read()
-    open(path, "w").write(block + txt)
-    return True
-
-def walk_sources(ksu):
+def sources(ksu):
     for root, _, files in os.walk(ksu):
         for f in files:
             if f.endswith((".c", ".h")):
                 yield os.path.join(root, f)
 
-ARK49_ALIAS = (
-    "#ifndef ARK49_ALIAS_INC" + NL +
-    "#define ARK49_ALIAS_INC" + NL +
-    "extern long strncpy_from_user(char *dst, const char __user *src, long count);" + NL +
-    "static inline long ark49_strncpy_nofault(void *d, const void __user *s, size_t n)" + NL +
-    "{" + NL +
-    "	return strncpy_from_user((char *)d, (const char __user *)s, (long)n);" + NL +
-    "}" + NL +
-    "#define strncpy_from_user_nofault ark49_strncpy_nofault" + NL +
-    "#endif" + NL)
+def prepend(path, block):
+    t = open(path, errors="ignore").read()
+    open(path, "w").write(block + t)
 
-def alias_nofault(ksu):
-    n = 0
-    for fp in walk_sources(ksu):
+def patch_sources(ksu):
+    n_nf = n_ut = 0
+    for fp in sources(ksu):
         try:
             t = open(fp, errors="ignore").read()
         except OSError:
             continue
-        if "ARK49_ALIAS_INC" in t or "strncpy_from_user_nofault" not in t:
-            continue
-        open(fp, "w").write(ARK49_ALIAS + t)
-        n += 1
-        print("  ark49: alias in " + fp, flush=True)
-    return n
-
-def patch_sources(ksu):
-    n_nf = n_ut = 0
-    for fp in walk_sources(ksu):
-        try:
-            txt = open(fp, errors="ignore").read()
-        except OSError:
-            continue
-        if ("strncpy_from_user_nofault" in txt or "copy_from_user_nofault" in txt) and "ARK49_NOFAULT_INC" not in txt:
-            if inject_after_last_include(fp, NL + NOFAULT):
-                n_nf += 1
-        txt2 = open(fp, errors="ignore").read()
-        if "untagged_addr(" in txt2 and "ARK49_UNTAGGED" not in txt2:
-            if inject_after_last_include(fp, UNTAGGED):
-                n_ut += 1
+        if ("strncpy_from_user_nofault" in t or "copy_from_user_nofault" in t) and "ARK49_NOFAULT_INC" not in t:
+            prepend(fp, NOFAULT); n_nf += 1
+        t2 = open(fp, errors="ignore").read()
+        if "untagged_addr(" in t2 and "ARK49_UNTAGGED" not in t2:
+            prepend(fp, UNTAGGED); n_ut += 1
     print("  ark49: nofault x%d untagged x%d" % (n_nf, n_ut), flush=True)
 
 def stub_lsm(ksu):
     fp = find(ksu, "hook/lsm_hook.c")
-    if not fp or not os.path.exists(fp):
-        print("  ark49: lsm_hook.c not found", flush=True)
-        return
-    txt = open(fp, errors="ignore").read()
-    if "pprev" in txt or "hlist" in txt:
+    if not fp:
+        print("  ark49: lsm_hook.c not found", flush=True); return
+    t = open(fp, errors="ignore").read()
+    if "pprev" in t or "hlist" in t:
         open(fp, "w").write(LSM_STUB)
-        print("  ark49: lsm_hook.c stubbed (5.x security_hook_list)", flush=True)
-    else:
-        print("  ark49: lsm_hook.c left as-is", flush=True)
-
-def patch_uaccess(ksrc):
-    p = os.path.join(ksrc, "include", "linux", "uaccess.h")
-    if not os.path.exists(p):
-        print("  ark49: uaccess.h missing", flush=True); return
-    txt = open(p, errors="ignore").read()
-    if "ARK49_NOFAULT_INC" in txt:
-        return
-    open(p, "a").write(NL + NOFAULT)
-    print("  ark49: nofault appended to include/linux/uaccess.h", flush=True)
+        print("  ark49: lsm_hook.c stubbed", flush=True)
 
 def main(ksrc, ksu):
     sh = find(ksu, "hook/syscall_hook.h")
@@ -185,8 +149,6 @@ def main(ksrc, ksu):
             open(ic, "w").write("".join(out))
             print("  ark49: MODULE_IMPORT_NS neutralised x%d" % k, flush=True)
 
-    pass  # ARK49: uaccess patch disabled
-    pass  # ARK49: nofault handled by build.sh sed shim
     patch_sources(ksu)
     stub_lsm(ksu)
 
@@ -204,7 +166,7 @@ def main(ksrc, ksu):
             print("  ark49: shim %s" % name, flush=True)
         else:
             unknown.append(name)
-    print("  ark49: index=%d used=%d shimmed=%d unknown=%s" % (len(idx), len(used), len(made), unknown), flush=True)
+    print("  ark49: index=%d shims=%d unknown=%s" % (len(idx), len(made), unknown), flush=True)
 
 if __name__ == "__main__":
     main(sys.argv[1], sys.argv[2])
