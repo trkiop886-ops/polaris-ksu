@@ -97,6 +97,7 @@ grep -q 'drivers/kernelsu/Kconfig' "$KSRC/drivers/Kconfig" \
   || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' "$KSRC/drivers/Kconfig"
 tail -3 "$KSRC/drivers/Makefile" | sed 's/^/  mk: /'
 python3 "$ROOT/tools/ark49_patch.py" "$KSRC" "$KSU" || true
+echo "ARK49-PROBE $(grep -c ARK49 $KSU/kernel/feature/sucompat.c)"; head -3 "$KSU/kernel/feature/sucompat.c"; grep -n "strncpy_from_user_nofault" "$KSU/kernel/feature/sucompat.c" | head -3
 
 # -----------------------------------------------------------------------------
 log "3/9 kernel config (stock config + ARK overrides)"
